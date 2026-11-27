@@ -96,12 +96,13 @@ With `--hap1 / --hap2` (the two haplotype FASTAs of a diploid assembly of the sa
 also tagged **directly from the assembly**, without variant calling or statistical phasing, using
 [HipHap](https://github.com/jheinz27/hiphap) (Heinz, Marin, Meyerson & Li, bioRxiv 2026):
 
-1. the primary reads of the input BAM are extracted (`CB` / `UB` tags kept) and aligned with minimap2 to hap1
-   and to hap2 separately (contigs prefixed `h1_` / `h2_`)
+1. the primary reads left after the duplicate filter (`--drop_duplicates`) are extracted (`CB` / `UB` tags
+   kept) and aligned with minimap2 to hap1 and to hap2 separately (contigs prefixed `h1_` / `h2_`)
 2. HipHap compares the two alignments of every read and assigns it to the better-supported haplotype, with a
    Phred-scaled confidence, HapQ (0 = tie: the read crosses no difference between the haplotypes)
 3. reads with HapQ ≥ `--asm_min_hapq` (default 20) get `HP:i` (1/2), `hq:i` (HapQ) and `ha:Z` (assembly contig)
-   on the original GRCh38 BAM, which keeps `CB`, so it can go straight into ASCAT.sc with `hp_tag = "HP"`
+   on the duplicate-filtered GRCh38 BAM (or the VCF-haplotagged BAM when there is one: its duplicate-flagged
+   reads then carry no `HP`), which keeps `CB`, so it can go straight into ASCAT.sc with `hp_tag = "HP"`
 
 This works for long-read BAMs and for BAMs with a mix of short and long fragments (single-cell DNA), although
 short fragments are often ties. The report shows the assigned share per read length, the HapQ distribution,

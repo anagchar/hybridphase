@@ -95,13 +95,13 @@ workflow {
     def bai = findIndex(params.bam, ["${params.bam}.bai", "${stripSuffix(params.bam.toString(), '.bam')}.bai", "${params.bam}.csi"])
     def ref = file(params.ref, checkIfExists: true)
     def fai = file("${params.ref}.fai", checkIfExists: true)
-    ch_bam_in = Channel.value([bam, bai])           // original BAM: haplotagged and used for single cells
+    ch_bam_in = Channel.value([bam, bai])           // original BAM: VCF-haplotagged and used for single cells
     ch_ref    = Channel.value([ref, fai])
 
     // ---------------------------------------------------------------- 0. duplicate-flagged reads out
     if (params.drop_duplicates) {
         DROP_DUPLICATES(ch_bam_in)
-        ch_bam     = DROP_DUPLICATES.out.bam.first()   // for variant calling and phasing
+        ch_bam     = DROP_DUPLICATES.out.bam.first()   // for variant calling, phasing and assembly haplotagging
         ch_dup_tsv = DROP_DUPLICATES.out.stats
     } else {
         ch_bam     = ch_bam_in
@@ -234,10 +234,11 @@ workflow {
     // ---------------------------------------------------------------- 7b. optional assembly-based haplotagging
     if (params.hap1 && params.assembly_haplotag) {
         ASM_INDEX(Channel.value([file(params.hap1, checkIfExists: true), file(params.hap2, checkIfExists: true)]))
-        ASM_MAP(ch_bam_in, ASM_INDEX.out.mmi)
+        ASM_MAP(ch_bam, ASM_INDEX.out.mmi)                 // duplicate-filtered reads
         HIPHAP(ASM_MAP.out.bams)
         // tag the VCF-haplotagged BAM when there is one: its HP/PS give the agreement table, then get replaced
-        ASM_TAG(HIPHAP.out.assignments, params.haplotag ? HAPLOTAG.out.bam.map { c, b, i -> [b, i] } : ch_bam_in)
+        // (its duplicate-flagged reads were not mapped, so they come out without HP); else the filtered BAM
+        ASM_TAG(HIPHAP.out.assignments, params.haplotag ? HAPLOTAG.out.bam.map { c, b, i -> [b, i] } : ch_bam)
         ch_asm_files = HIPHAP.out.by_length.mix(HIPHAP.out.hapq, ASM_TAG.out.bins, ASM_TAG.out.agreement,
                                                 ASM_TAG.out.cells)
     } else {

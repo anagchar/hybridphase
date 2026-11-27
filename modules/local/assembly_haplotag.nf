@@ -94,7 +94,7 @@ process ASM_TAG {
 
     input:
     path assignments
-    tuple path(bam), path(bai)      // original BAM, or the VCF-haplotagged one (-> agreement table)
+    tuple path(bam), path(bai)      // duplicate-filtered BAM, or the VCF-haplotagged one (-> agreement table)
 
     output:
     tuple path("${params.sample}.assembly_haplotagged.bam"), path("${params.sample}.assembly_haplotagged.bam.bai"), emit: bam

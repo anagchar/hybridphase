@@ -123,7 +123,7 @@ def main():
     track(ax, [(XR, 690), (1660, 690), (1660, 1000), (1580, 1000)], CELLS, dashed=True, z=1)
     # optional: haplotagging by mapping the reads to the diploid assembly
     YA = -20
-    track(ax, [(150, Y1), (150, YA), (1700, YA)], ASM, dashed=True, z=1)
+    track(ax, [(278, Y1), (278, YA), (1700, YA)], ASM, dashed=True, z=1)   # leaves after the duplicate filter
     track(ax, [(760, -78), (760, YA)], ASM, z=1)
     for x, name, tool in [(430, "Reads to FASTQ\n(tags kept)", "samtools fastq"),
                           (760, "Map to hap1 and\nto hap2 separately", "minimap2 ×2"),
@@ -149,7 +149,7 @@ def main():
         label(ax, x, Y1 + 32, name, tool, va="top")
     end_bar(ax, 345, 245, True)
     file_icon(ax, 345, 193, "VCF")
-    label(ax, 345, 138, "Clair3 variants")
+    label(ax, 400, 190, "Clair3\nvariants", va="center", ha="left")
 
     ax.text(760, UP - 75, "Read-based phasing", ha="center", fontsize=14.5, fontweight="bold", color=INK)
     ax.text(1170, UP - 75, "Population phasing", ha="center", fontsize=14.5, fontweight="bold", color=INK)
