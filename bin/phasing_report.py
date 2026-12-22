@@ -4,13 +4,16 @@ Truth-free phasing report: figures (PNG), tables (TSV) and one self-contained HT
 
 Reads everything the pipeline drops into --data:
   run_info.json                       run parameters
-  het_funnel.tsv, het_calls.tsv.gz, het_kept.tsv.gz      variant calling / het SNP filter
+  het_funnel.tsv, het_calls.tsv.gz, het_kept.tsv.gz      variant calling / het SNP filter (Clair3 or ClairS-TO)
+  <id>.duplicates.tsv                 duplicate-flagged reads per BAM (tumor and normal in tumor+normal mode)
   <id>.phase_stats.tsv, <id>.blocklist.tsv               per phased VCF (id = <read>_<pop> or <read>_reads)
   orientation_<combo>.tsv             read block vs population phase (hybrid_merge.py)
   junctions_<combo>.tsv               masking test (junction_test.py)
   <combo>.reads_vs_final.tsv/.bed     whatshap compare reads-only vs final
   haplotag_counts.tsv                 reads per chromosome / bin / haplotype
   single_cell_allele_qc.tsv           optional, cellsnp-lite per-cell QC
+  longphase_to_summary.tsv, longphase_to_LOH.bed            optional, LongPhase-TO (tumor-only)
+  somatic_haplotag_counts.tsv, *_purity.out                optional, LongPhase-S (tumor + normal)
 
 Every section is skipped when its input is missing.
 """
@@ -96,8 +99,9 @@ def fmt_bp(x):
 
 def pretty(id_):
     """whatshap_shapeit4 -> WhatsHap + SHAPEIT4 ; whatshap_reads -> WhatsHap (reads only)"""
-    names = {"whatshap": "WhatsHap", "longphase": "LongPhase", "shapeit4": "SHAPEIT4", "beagle": "Beagle"}
-    r, p = id_.split("_", 1)
+    names = {"whatshap": "WhatsHap", "longphase": "LongPhase", "longphase_to": "LongPhase-TO", "longphase_s": "LongPhase-S",
+             "shapeit4": "SHAPEIT4", "beagle": "Beagle"}
+    r, p = id_.rsplit("_", 1)        # the read phaser may contain "_" (longphase_to, longphase_s)
     if p in ("reads", "none"):
         return f"{names.get(r, r)} (reads only)"
     return f"{names.get(r, r)} + {names.get(p, p)}"
@@ -132,25 +136,39 @@ def kfmt(v, _=None):
 
 
 # ---- sections ------------------------------------------------------------------------------------
-def section_variants(R, d, a, chroms, lens, kpi):
+def section_variants(R, d, a, chroms, lens, kpi, info=None):
     funnel = read_tsv(os.path.join(d, "het_funnel.tsv"))
     calls = read_tsv(os.path.join(d, "het_calls.tsv.gz"))
     kept = read_tsv(os.path.join(d, "het_kept.tsv.gz"))
     if funnel is None and calls is None:
         return
+    info = info or {}
+    mode = info.get("mode", "normal")
+    tumor_only = mode == "tumor_only" or (funnel is not None and "germline_labelled" in set(funnel.step))
     items = []
-    dup = glob.glob(os.path.join(d, "*.duplicates.tsv"))
-    if dup:
-        dd = read_tsv(dup[0]).set_index("reads")["n"]
+    # one file per BAM: the sample and, in tumor+normal mode, the normal
+    for f_dup in sorted(glob.glob(os.path.join(d, "*.duplicates.tsv"))):
+        dd = read_tsv(f_dup).set_index("reads")["n"]
+        name = os.path.basename(f_dup)[: -len(".duplicates.tsv")]
         if dd.get("all_primary", 0):
-            kpi.append(("Duplicate-flagged reads removed", f"{100 * dd['duplicate_flagged'] / dd['all_primary']:.1f}%",
+            kpi.append((f"Duplicate-flagged reads removed · {name}",
+                        f"{100 * dd['duplicate_flagged'] / dd['all_primary']:.1f}%",
                         f"{int(dd['duplicate_flagged']):,} of {int(dd['all_primary']):,} primary reads"))
     if funnel is not None:
         f = funnel.set_index("step")["n"]
-        kpi.append(("Germline het SNPs kept", f"{int(f.get('het_kept', 0)):,}",
-                    f"of {int(f.get('het', 0)):,} PASS het SNPs"))
-        labels = {"all_records": "All Clair3 records", "pass": "PASS", "pass_biallelic_snps": "PASS biallelic SNPs",
-                  "het": "Heterozygous", "het_kept": "Het after QUAL/DP/VAF filter"}
+        if tumor_only:
+            kpi.append(("Germline het SNPs kept", f"{int(f.get('het_kept', 0)):,}",
+                        f"of {int(f.get('germline_biallelic_snps', 0)):,} germline-labelled SNPs (ClairS-TO)"))
+            kpi.append(("Somatic PASS calls (ClairS-TO)", f"{int(f.get('somatic_pass', 0)):,}",
+                        f"germline labels: {int(f.get('nonsomatic', 0)):,} NonSomatic (panels of normals), "
+                        f"{int(f.get('verdict_germline', 0)):,} Verdict_Germline"))
+            labels = {"all_records": "All ClairS-TO records", "germline_labelled": "NonSomatic or Verdict_Germline",
+                      "germline_biallelic_snps": "Germline biallelic SNPs", "het_kept": "After DP/VAF filter"}
+        else:
+            kpi.append(("Germline het SNPs kept", f"{int(f.get('het_kept', 0)):,}",
+                        f"of {int(f.get('het', 0)):,} PASS het SNPs"))
+            labels = {"all_records": "All Clair3 records", "pass": "PASS", "pass_biallelic_snps": "PASS biallelic SNPs",
+                      "het": "Heterozygous", "het_kept": "Het after QUAL/DP/VAF filter"}
         fu = f.reindex([k for k in labels if k in f.index])
         fig, ax = plt.subplots(figsize=(7.2, 2.4))
         y = np.arange(len(fu))[::-1]
@@ -178,7 +196,8 @@ def section_variants(R, d, a, chroms, lens, kpi):
                  ("dp", "Depth (DP)", np.arange(0, np.nanpercentile(calls.dp, 99.5) + 2, 1), [a.min_dp]),
                  ("qual", "QUAL", np.linspace(0, np.nanpercentile(calls.qual, 99.5), 60), [a.min_qual])]
         for ax, (col, lab, bins, thr) in zip(axes, specs):
-            ax.hist(calls[col].dropna(), bins=bins, color=SERIES[0], alpha=0.25, label="all PASS het SNPs")
+            ax.hist(calls[col].dropna(), bins=bins, color=SERIES[0], alpha=0.25,
+                    label="all germline-labelled SNPs" if tumor_only else "all PASS het SNPs")
             ax.hist(calls.loc[calls.kept, col].dropna(), bins=bins, histtype="step", color=SERIES[0], lw=1.6,
                     label="kept")
             for t in thr:
@@ -190,8 +209,12 @@ def section_variants(R, d, a, chroms, lens, kpi):
         legend_below(axes[0], ncol=2)
         fig.tight_layout()
         items.append(("fig", R.fig(fig, "02_het_filter_distributions"),
-                      "VAF, depth and QUAL of all PASS heterozygous SNPs; the outline shows the SNPs that pass. "
-                      "A germline sample should give one VAF peak at 0.5."))
+                      ("VAF, depth and QUAL of all germline-labelled ClairS-TO SNPs; the outline shows the SNPs "
+                       "that pass. In a tumor, copy-number changes spread germline hets away from 0.5 (hence the "
+                       "wide VAF window); homozygous SNPs and complete LOH sit near 1. ClairS-TO QUAL is a somatic "
+                       "score and is not filtered on." if tumor_only else
+                       "VAF, depth and QUAL of all PASS heterozygous SNPs; the outline shows the SNPs that pass. "
+                       "A germline sample should give one VAF peak at 0.5.")))
 
         kc = calls[calls.kept].groupby("chrom").size().reindex(chroms).fillna(0)
         dens = kc / (lens.reindex(chroms) / 1e6)
@@ -208,9 +231,101 @@ def section_variants(R, d, a, chroms, lens, kpi):
                       "Kept het SNPs per Mb of chromosome. Low values flag LOH or poorly covered chromosomes."))
         R.table(pd.DataFrame({"chrom": chroms, "het_snps_kept": kc.values.astype(int),
                               "per_mb": dens.values.round(2)}), "03_het_density")
-    R.add("1 · Variant calling and het SNP selection",
-          "Clair3 calls, filtered to biallelic PASS heterozygous SNPs with the QUAL, depth and VAF thresholds of the run.",
-          items)
+    if tumor_only:
+        intro = ("Tumor-only: ClairS-TO calls on the tumor. Germline SNPs are the calls ClairS-TO labels as "
+                 "germline (FILTER NonSomatic: in a panel of normals; INFO Verdict_Germline: fits germline under its "
+                 "purity / copy-number model), biallelic, with the depth and VAF thresholds of the run.")
+        if funnel is not None and int(funnel.set_index("step")["n"].get("verdict_germline", 0)) == 0:
+            intro += (" No call carries Verdict_Germline: Verdict probably did not run (missing CNA resources "
+                      "or alleleCounter in the container; see run_clairs_to.log), so only panel-of-normals "
+                      "sites were used.")
+    elif mode == "tumor_normal":
+        intro = (f"Tumor + normal: Clair3 calls on the normal ({info.get('normal_sample', 'normal')}), filtered to "
+                 "biallelic PASS heterozygous SNPs with the QUAL, depth and VAF thresholds of the run. These SNPs "
+                 "are phased with the normal reads; the tumor BAM is haplotagged with the result.")
+    else:
+        intro = "Clair3 calls, filtered to biallelic PASS heterozygous SNPs with the QUAL, depth and VAF thresholds of the run."
+    R.add("1 · Variant calling and het SNP selection", intro, items)
+
+
+def read_kv(path):
+    t = read_tsv(path)
+    return {} if t is None else {str(k): v for k, v in zip(t.key, t.value)}
+
+
+def section_tumor_phasing(R, d, chroms, lens, kpi):
+    """LongPhase-TO (tumor-only) and LongPhase-S (tumor + normal): purity, ploidy, LOH, somatic haplotags"""
+    items = []
+    s = read_kv(os.path.join(d, "longphase_to_summary.tsv"))
+    if s:
+        def num(k):
+            v = s.get(k)
+            try:
+                return float(v)
+            except (TypeError, ValueError):
+                return None
+        tp, pl = num("tumor_purity"), num("purple_ploidy")
+        if tp is not None:
+            kpi.append(("Tumor DNA fraction (LongPhase-TO)", f"{tp:.2f}",
+                        f"ploidy {pl:.2f} (PURPLE)" if pl is not None else "PURPLE ploidy not available"))
+        if num("loh_bp") is not None:
+            kpi.append(("LOH (LongPhase-TO)", f"{num('loh_bp') / 1e6:,.0f} Mb", f"{int(num('loh_segments') or 0)} segments"))
+        rows = [("ClairS-TO records phased by LongPhase-TO", s.get("records")),
+                ("somatic (FILTER PASS after recalibration)", s.get("somatic_pass")),
+                ("germline hets phased (GT 0|1 / 1|0)", s.get("germline_phased_het")),
+                ("germline homozygous or in LOH (GT .|1 / 1|.)", s.get("germline_loh_or_hom")),
+                ("germline het SNPs of the run (shared set)", s.get("snps_in")),
+                ("... of which phased by LongPhase-TO", s.get("snps_phased"))]
+        t = pd.DataFrame(rows, columns=["what", "n"])
+        R.table(t, "11_longphase_to_summary")
+        items.append(("table", t, "LongPhase-TO call classes; the read blocks use the germline het SNPs of the run."))
+        loh_f = os.path.join(d, "longphase_to_LOH.bed")
+        if os.path.exists(loh_f) and os.path.getsize(loh_f):
+            loh = pd.read_csv(loh_f, sep="\t", header=None, comment="#", usecols=[0, 1, 2], names=["chrom", "start", "end"])
+            loh = loh[loh.chrom.isin(chroms)]
+            if len(loh):
+                fig, ax = plt.subplots(figsize=(11, 0.28 * len(chroms) + 0.9))
+                y = {c: i for i, c in enumerate(chroms)}
+                L = lens.reindex(chroms).fillna(0)
+                for c in chroms:
+                    ax.barh(y[c], L[c] / 1e6, color="#e9e8e4", height=0.6)
+                for _, r in loh.iterrows():
+                    ax.barh(y[r.chrom], (r.end - r.start) / 1e6, left=r.start / 1e6, color=SERIES[0], height=0.6)
+                ax.set_yticks(range(len(chroms)), [c.replace("chr", "") for c in chroms])
+                ax.invert_yaxis()
+                ax.set_xlabel("Mb")
+                ax.grid(axis="y", visible=False)
+                ax.set_title("LOH segments (LongPhase-TO)")
+                items.append(("fig", R.fig(fig, "11_longphase_to_loh"),
+                              "Loss of heterozygosity found by LongPhase-TO from the depletion of het sites. Reads at the "
+                              "LOH boundaries carry the retained haplotype across each segment."))
+                R.table(loh, "11_longphase_to_loh")
+    pur = glob.glob(os.path.join(d, "*_purity.out"))
+    if pur:
+        txt = open(pur[0]).read()
+        m = re.search(r"Tumor purity:\s*([0-9.]+)", txt)
+        if m:
+            kpi.append(("Tumor purity (LongPhase-S)", f"{float(m.group(1)):.2f}", "tumor + normal, somatic haplotagging"))
+    cnt = read_tsv(os.path.join(d, "somatic_haplotag_counts.tsv"))
+    if cnt is not None and len(cnt):
+        cnt["hp"] = cnt.hp.astype(str)
+        tot = cnt.reads.sum()
+        lab = {"0": "untagged", "1": "H1 (germline)", "2": "H2 (germline)", "1-1": "H1-1 (somatic on H1)",
+               "2-1": "H2-1 (somatic on H2)", "3": "H3 (somatic, no germline haplotype)"}
+        cnt["tag"] = [lab.get(h, h) for h in cnt.hp]
+        cnt["percent"] = (100 * cnt.reads / max(tot, 1)).round(2)
+        order = {h: i for i, h in enumerate(lab)}
+        cnt = cnt.sort_values("hp", key=lambda x: x.map(lambda h: order.get(h, 99)))
+        som = cnt[cnt.hp.isin(["1-1", "2-1", "3"])].reads.sum()
+        kpi.append(("Somatic reads (LongPhase-S)", f"{100 * som / max(tot, 1):.2f}%", f"{int(som):,} of {int(tot):,} primary tumor reads"))
+        t = cnt[["tag", "hp", "reads", "percent"]]
+        R.table(t, "12_somatic_haplotag_counts")
+        items.append(("table", t, "Primary reads of the LongPhase-S tagged tumor BAM per HP:Z tag."))
+    if items:
+        R.add("Tumor phasing (LongPhase-TO / LongPhase-S)",
+              "Tumor-aware tools of the LongPhase family: LongPhase-TO (tumor-only) phases germline and somatic alleles "
+              "together, finds LOH and fits tumor DNA fraction and ploidy; LongPhase-S (tumor + normal) tags tumor reads "
+              "with germline and somatic sub-haplotypes (HP:Z 1, 2, 1-1, 2-1, 3) in 05_haplotag/somatic/.", items)
 
 
 def section_completeness(R, d, chroms, lens, ids, colors, primary, kpi):
@@ -505,7 +620,7 @@ def section_junctions(R, d, combos, colors, kpi):
           "hiding links that the reads already know.", items)
 
 
-def section_haplotag(R, d, chroms, lens, kpi, primary, tool, bin_mb=1):
+def section_haplotag(R, d, chroms, lens, kpi, primary, tool, bin_mb=1, mode="normal"):
     t = read_tsv(os.path.join(d, "haplotag_counts.tsv"))
     if t is None or not len(t):
         return
@@ -564,7 +679,10 @@ def section_haplotag(R, d, chroms, lens, kpi, primary, tool, bin_mb=1):
                       "segment are long-range switch errors."))
         R.table(b[["chrom", "bin", 1, 2, "frac"]].rename(columns={1: "H1_reads", 2: "H2_reads", "frac": "H1_fraction"}),
                 "14_haplotype_fraction_bins")
-    R.add("5 · Haplotagged BAM", "Reads assigned to haplotypes with the final phased VCF.", items)
+    R.add("5 · Haplotagged BAM",
+          "Reads assigned to haplotypes with the final phased VCF." +
+          (" This is the tumor BAM, so copy-number changes and LOH show as segments of the H1 fraction away from 0.5."
+           if mode in ("tumor_only", "tumor_normal") else ""), items)
 
 
 def truth_runs(ivs):
@@ -911,11 +1029,13 @@ def main():
     R = Report(a.out)
     R.real_gaps = None
     kpi = []
-    section_variants(R, d, a, chroms, lens, kpi)
+    section_variants(R, d, a, chroms, lens, kpi, info)
     section_completeness(R, d, chroms, lens, ids, colors, primary, kpi)
     section_orientation(R, d, chroms, lens, combos, colors, kpi)
     section_junctions(R, d, combos, colors, kpi)
-    section_haplotag(R, d, chroms, lens, kpi, primary, info.get("haplotag_tool", "whatshap"), info.get("haplotag_bin_mb", 1))
+    section_haplotag(R, d, chroms, lens, kpi, primary, info.get("haplotag_tool", "whatshap"), info.get("haplotag_bin_mb", 1),
+                     info.get("mode", "normal"))
+    section_tumor_phasing(R, d, chroms, lens, kpi)
     section_assembly(R, d, chroms, lens, kpi, info.get("haplotag_bin_mb", 1), info.get("asm_min_hapq", 20))
     section_truth(R, d, chroms, lens, ids, colors, combos, kpi)
     section_cells(R, d)

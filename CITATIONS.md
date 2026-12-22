@@ -2,6 +2,11 @@
 
 - **Nextflow**: Di Tommaso P, et al. Nextflow enables reproducible computational workflows. *Nat Biotechnol* 35, 316–319 (2017).
 - **Clair3**: Zheng Z, et al. Symphonizing pileup and full-alignment for deep learning-based long-read variant calling. *Nat Comput Sci* 2, 797–803 (2022).
+- **ClairS** (tumor + normal somatic calls): HKU-BAL, https://github.com/HKU-BAL/ClairS (see the repository for the current preprint).
+- **ClairS-TO** (tumor-only calls, Verdict germline tagging): HKU-BAL, https://github.com/HKU-BAL/ClairS-TO (see the repository for the current preprint).
+- **LongPhase-TO**: Chen Z-Y, Zheng Z, Luo R, Fu H-F, Yang Y-J, Huang Y-T. Somatic haplotype reconstruction and variant recalibration from tumor-only long-read sequencing. *bioRxiv* (2026). https://www.biorxiv.org/content/10.64898/2026.09.14.751225
+- **LongPhase-S**: Ho M-E, Zheng Z, Luo R-L, Chiang H-H, Huang Y-T. Somatic haplotyping for tumor DNA fraction estimation and variant recalibration with LongPhase-S. *Genome Research* (2026). doi:10.1101/gr.281825.125
+- **PURPLE / AMBER / COBALT** (ported inside LongPhase-TO): Hartwig Medical Foundation hmftools, https://github.com/hartwigmedical/hmftools
 - **WhatsHap**: Martin M, et al. WhatsHap: fast and accurate read-based phasing. *bioRxiv* 085050 (2016); Patterson M, et al. *J Comput Biol* 22, 498–509 (2015).
 - **LongPhase**: Lin J-H, et al. LongPhase: an ultra-fast chromosome-scale phasing algorithm for small and large variants. *Bioinformatics* 38, 1816–1822 (2022).
 - **SHAPEIT4**: Delaneau O, et al. Accurate, scalable and integrative haplotype estimation. *Nat Commun* 10, 5436 (2019).

@@ -8,10 +8,18 @@
  *                                                                   ── haplotag BAM ── QC + HTML report
  *
  * Every combination of --read_phaser x --pop_phaser is run (usually one of each).
+ *
+ * Modes (variant calling -> read phasing; population phasing onwards is the same):
+ *   normal        (default)               Clair3 on --bam -> WhatsHap and/or LongPhase
+ *   tumor-only    --sample_type tumor     ClairS-TO on --bam (germline = FILTER NonSomatic / INFO Verdict_Germline)
+ *                                         -> LongPhase-TO (LOH-aware, purity / ploidy)
+ *   tumor+normal  --normal_bam            ClairS (germline from Clair3 on the normal) -> LongPhase-S phase on the
+ *                                         normal reads; the tumor (--bam) is haplotagged, plus LongPhase-S somatic haplotags
  */
 
-include { DROP_DUPLICATES; CLAIR3; FILTER_HET_SNPS }     from './modules/local/variant_calling'
-include { WHATSHAP_PHASE; LONGPHASE_PHASE }              from './modules/local/read_phasing'
+include { DROP_DUPLICATES; CLAIR3; FILTER_HET_SNPS;
+          CLAIRS_TO; FILTER_TUMOR_GERMLINE; CLAIRS }     from './modules/local/variant_calling'
+include { WHATSHAP_PHASE; LONGPHASE_PHASE; LONGPHASE_S_PHASE } from './modules/local/read_phasing'
 include { SHAPEIT4; BEAGLE }                             from './modules/local/pop_phasing'
 include { HYBRID_MERGE; JUNCTION_SPLIT; JUNCTION_SCORE;
           CONCAT_PHASED; COMPARE_READS_FINAL }                           from './modules/local/hybrid'
@@ -19,6 +27,7 @@ include { HAPLOTAG; HAPLOTAG_COUNTS }                    from './modules/local/h
 include { CELLSNP; ASCAT_TABLES }                        from './modules/local/single_cell'
 include { DIPCALL; TRUTH_CONFIDENT; COMPARE_TRUTH }       from './modules/local/truth'
 include { ASM_INDEX; ASM_MAP; HIPHAP; ASM_TAG }         from './modules/local/assembly_haplotag'
+include { LONGPHASE_TO; LONGPHASE_TO_BLOCKS; LONGPHASE_S } from './modules/local/tumor_phasing'
 include { REPORT }                                       from './modules/local/report'
 
 // '1-22' / '21,22' / 'chr1-chr5,X' -> [chr1, ...]
@@ -54,14 +63,33 @@ workflow {
     // ---------------------------------------------------------------- parameters
     if (!params.bam) error "Please provide --bam"
     if (!params.ref) error "Please provide --ref"
-    if (!params.vcf && !params.clair3_model_dir) error "Please provide --clair3_model_dir (or an existing Clair3 VCF with --vcf)"
+    if (!(params.sample_type in ['normal', 'tumor'])) error "--sample_type must be normal or tumor"
+    def mode = params.normal_bam ? 'tumor_normal' : params.sample_type == 'tumor' ? 'tumor_only' : 'normal'
+    if (mode != 'tumor_only' && !params.vcf && !params.clair3_model_dir)
+        error "Please provide --clair3_model_dir (or an existing Clair3 VCF with --vcf)"
+    def normal_id = (params.normal_sample ?: "${params.sample}_normal").toString()
+    if (params.normal_bam && normal_id == params.sample.toString()) error "--normal_sample must differ from --sample"
+    def do_lps = mode == 'tumor_normal' && params.somatic_haplotag && params.somatic_calling
+    def labels = splitList(params.tumor_germline_labels)
+    if (mode == 'tumor_only' && (!labels || labels - ['nonsomatic', 'verdict']))
+        error "--tumor_germline_labels: nonsomatic and/or verdict"
+    def caller = params.vcf ? "existing calls: ${params.vcf}" :
+                 mode == 'tumor_only' ? "ClairS-TO (${params.clairsto_platform})" :
+                 mode == 'tumor_normal' ? "Clair3 on the normal (${params.clair3_model})" + (params.somatic_calling ? " + ClairS (${params.clairs_platform})" : '') :
+                 "Clair3 (${params.clair3_model})"
 
-    def read_phasers = splitList(params.read_phaser)
+    // read phasers per mode: normal -> whatshap and/or longphase; tumor-only -> longphase_to; tumor + normal -> longphase_s
+    def mode_phasers = [normal: ['whatshap', 'longphase'], tumor_only: ['longphase_to'], tumor_normal: ['longphase_s']]
+    def read_phasers = params.read_phaser ? splitList(params.read_phaser) : [mode_phasers[mode][0]]
     def pop_phasers  = splitList(params.pop_phaser)
-    def bad_r = read_phasers - ['whatshap', 'longphase']
+    def bad_r = read_phasers - mode_phasers[mode]
     def bad_p = pop_phasers - ['shapeit4', 'beagle', 'none']
-    if (bad_r) error "Unknown --read_phaser: ${bad_r}. Use whatshap and/or longphase"
+    if (bad_r) error "--read_phaser ${bad_r} does not fit ${mode} mode. Use ${mode_phasers[mode].join(' and/or ')} " +
+                     "(normal: whatshap/longphase; --sample_type tumor: longphase_to; --normal_bam: longphase_s)"
     if (bad_p) error "Unknown --pop_phaser: ${bad_p}. Use shapeit4, beagle and/or none"
+    if ('longphase_to' in read_phasers && !params.longphase_to_caller && !params.clairsto_platform.toString().endsWith('_ss') && !params.clairsto_platform.toString().endsWith('_ssrs'))
+        error "LongPhase-TO needs ClairS-TO calls from an _ss or _ssrs model (--clairsto_platform ${params.clairsto_platform}); " +
+              "or set --longphase_to_caller clairs_to_ss|clairs_to_ssrs"
     if (!(params.hybrid_merge in ['orient', 'whatshap'])) error "--hybrid_merge must be orient or whatshap"
     if ((params.hap1 && !params.hap2) || (params.hap2 && !params.hap1)) error "--hap1 and --hap2 go together (haplotype-resolved assembly)"
     if (params.truth_vcf && params.hap1) error "Give either --hap1/--hap2 or --truth_vcf, not both"
@@ -78,9 +106,10 @@ workflow {
      hybridphase ${workflow.manifest.version}
     ==============================================================
      sample        : ${params.sample}
-     bam           : ${params.bam}
+     mode          : ${mode.replace('_', '-')}
+     bam           : ${params.bam}${params.normal_bam ? "\n     normal bam    : ${params.normal_bam} (${normal_id})" : ''}
      reference     : ${params.ref}
-     variant calls : ${params.vcf ?: "Clair3 (${params.clair3_model})"}
+     variant calls : ${caller}
      chromosomes   : ${chroms.first()} .. ${chroms.last()} (${chroms.size()})
      combinations  : ${combos.join(', ')}  (merge: ${params.hybrid_merge})
      drop dups     : ${params.drop_duplicates}
@@ -95,41 +124,90 @@ workflow {
     def bai = findIndex(params.bam, ["${params.bam}.bai", "${stripSuffix(params.bam.toString(), '.bam')}.bai", "${params.bam}.csi"])
     def ref = file(params.ref, checkIfExists: true)
     def fai = file("${params.ref}.fai", checkIfExists: true)
-    ch_bam_in = Channel.value([bam, bai])           // original BAM: VCF-haplotagged and used for single cells
+    ch_bam_in = Channel.value([bam, bai])           // original BAM (the tumor in tumor modes): VCF-haplotagged, single cells
     ch_ref    = Channel.value([ref, fai])
+    ch_bams_in = Channel.of([params.sample, bam, bai])
+    if (params.normal_bam) {
+        def nbai = findIndex(params.normal_bam, ["${params.normal_bam}.bai", "${stripSuffix(params.normal_bam.toString(), '.bam')}.bai", "${params.normal_bam}.csi"])
+        ch_bams_in = ch_bams_in.mix(Channel.of([normal_id, file(params.normal_bam, checkIfExists: true), nbai]))
+    }
 
     // ---------------------------------------------------------------- 0. duplicate-flagged reads out
     if (params.drop_duplicates) {
-        DROP_DUPLICATES(ch_bam_in)
-        ch_bam     = DROP_DUPLICATES.out.bam.first()   // for variant calling, phasing and assembly haplotagging
+        DROP_DUPLICATES(ch_bams_in)
+        ch_bams    = DROP_DUPLICATES.out.bam
         ch_dup_tsv = DROP_DUPLICATES.out.stats
     } else {
-        ch_bam     = ch_bam_in
+        ch_bams    = ch_bams_in
         ch_dup_tsv = Channel.empty()
     }
+    // [id, bam, bai] of the sample (tumor in tumor modes) and of the normal
+    ch_bam_id    = ch_bams.filter { it[0] == params.sample }.first()
+    ch_bam       = ch_bam_id.map { id, b, i -> [b, i] }                 // assembly haplotagging; calling / phasing unless paired
+    ch_normal_id = params.normal_bam ? ch_bams.filter { it[0] == normal_id }.first() : Channel.empty()
+    // the BAM whose reads build the read blocks: the normal in tumor+normal mode
+    ch_phase_bam = params.normal_bam ? ch_normal_id.map { id, b, i -> [b, i] } : ch_bam
 
     // ---------------------------------------------------------------- 1. variant calling
+    // --vcf: existing calls of the sample that gives the germline SNPs (the normal in tumor+normal mode)
+    def ext_vcf = Channel.empty()
     if (params.vcf) {
         def tbi = findIndex(params.vcf, ["${params.vcf}.tbi", "${params.vcf}.csi"])
-        ch_vcf = Channel.value([params.sample, file(params.vcf, checkIfExists: true), tbi])
+        ext_vcf = Channel.value([mode == 'tumor_normal' ? normal_id : params.sample.toString(), file(params.vcf, checkIfExists: true), tbi])
+    }
+    if (mode == 'tumor_only') {
+        if (params.vcf) {
+            ch_vcf = ext_vcf
+        } else {
+            CLAIRS_TO(ch_bam_id, ch_ref)
+            ch_vcf = CLAIRS_TO.out.vcf
+        }
+        FILTER_TUMOR_GERMLINE(ch_vcf)
+        ch_het_out = FILTER_TUMOR_GERMLINE.out
     } else {
-        CLAIR3(ch_bam.map { b, i -> [params.sample, b, i] }, ch_ref, file(params.clair3_model_dir, checkIfExists: true))
-        ch_vcf = CLAIR3.out.vcf
+        if (params.vcf) {
+            ch_vcf = ext_vcf
+        } else {
+            CLAIR3(mode == 'tumor_normal' ? ch_normal_id : ch_bam_id, ch_ref, file(params.clair3_model_dir, checkIfExists: true))
+            ch_vcf = CLAIR3.out.vcf
+        }
+        FILTER_HET_SNPS(ch_vcf)
+        ch_het_out = FILTER_HET_SNPS.out
+        if (mode == 'tumor_normal' && params.somatic_calling) {
+            CLAIRS(ch_bam_id, ch_normal_id, ch_vcf.first(), ch_ref)
+        }
     }
 
-    FILTER_HET_SNPS(ch_vcf)
-    ch_het       = FILTER_HET_SNPS.out.vcf.map { s, v, t -> [v, t] }.first()
+    ch_het       = ch_het_out.vcf.map { s, v, t -> [v, t] }.first()
     ch_chrom_het = Channel.fromList(chroms).combine(ch_het)                    // [chrom, vcf, tbi]
 
     // ---------------------------------------------------------------- 2. read-based phasing
     ch_reads = Channel.empty()                                                 // [read_phaser, chrom, vcf, tbi]
     if ('whatshap' in read_phasers) {
-        WHATSHAP_PHASE(ch_chrom_het, ch_bam, ch_ref)
+        WHATSHAP_PHASE(ch_chrom_het, ch_phase_bam, ch_ref)
         ch_reads = ch_reads.mix(WHATSHAP_PHASE.out.vcf)
     }
     if ('longphase' in read_phasers) {
-        LONGPHASE_PHASE(ch_chrom_het, ch_bam, ch_ref)
+        LONGPHASE_PHASE(ch_chrom_het, ch_phase_bam, ch_ref)
         ch_reads = ch_reads.mix(LONGPHASE_PHASE.out.vcf)
+    }
+    if ('longphase_s' in read_phasers) {                                       // tumor + normal: the normal reads
+        LONGPHASE_S_PHASE(ch_chrom_het, ch_phase_bam, ch_ref)
+        ch_reads = ch_reads.mix(LONGPHASE_S_PHASE.out.vcf)
+    }
+    ch_lpto_files = Channel.empty()
+    if ('longphase_to' in read_phasers) {
+        // genome-wide on the raw ClairS-TO calls, then cut into per-chromosome blocks on the shared het SNP set
+        ch_indel = params.vcf ? Channel.value([]) : CLAIRS_TO.out.indel.collect().ifEmpty([])
+        LONGPHASE_TO(ch_vcf, ch_indel, ch_phase_bam, ch_ref)
+        LONGPHASE_TO_BLOCKS(LONGPHASE_TO.out.vcf, ch_het, LONGPHASE_TO.out.loh.collect().ifEmpty([]),
+                            LONGPHASE_TO.out.purple.collect().ifEmpty([]), chroms)
+        ch_reads = ch_reads.mix(LONGPHASE_TO_BLOCKS.out.vcfs.flatMap { vs, ts ->
+            def vl = (vs instanceof List ? vs : [vs]).sort { f -> f.name }
+            def tl = (ts instanceof List ? ts : [ts]).sort { f -> f.name }
+            [vl, tl].transpose().collect { v, t -> ['longphase_to', stripSuffix(v.name.toString(), '.vcf.gz').replace('reads_longphase_to_', ''), v, t] }
+        })
+        ch_lpto_files = LONGPHASE_TO_BLOCKS.out.summary.mix(LONGPHASE_TO_BLOCKS.out.loh)
     }
 
     // truth-free junction test: split every large read block in two, hide the link
@@ -166,7 +244,7 @@ workflow {
     ch_merge_in = ch_reads.map { rp, c, v, t -> [[rp, c], v, t] }
         .combine(ch_pop.map { rp, pp, c, v, t -> [[rp, c], pp, v, t] }, by: 0)
         .map { k, rv, rt, pp, pv, pt -> ["${k[0]}_${pp}".toString(), pp, k[1], rv, rt, pv, pt] }
-    HYBRID_MERGE(ch_merge_in, ch_het, ch_bam, ch_ref)
+    HYBRID_MERGE(ch_merge_in, ch_het, ch_phase_bam, ch_ref)
 
     // ---------------------------------------------------------------- 5. genome-wide VCFs (read-only and hybrid)
     ch_concat_in = HYBRID_MERGE.out.vcf
@@ -184,7 +262,7 @@ workflow {
     // ---------------------------------------------------------------- 6. truth-free QC
     COMPARE_READS_FINAL(
         ch_final.filter { !it[0].endsWith('_none') }
-                .map { id, v, t -> [id.tokenize('_')[0], id, v, t] }
+                .map { id, v, t -> [id.substring(0, id.lastIndexOf('_')), id, v, t] }       // <read>_<pop>; read may hold '_'
                 .combine(ch_reads_genome, by: 0)
                 .map { rp, id, v, t, rv, rt -> [id, v, t, rv, rt] })
 
@@ -231,6 +309,15 @@ workflow {
         ch_ht_counts = Channel.empty()
     }
 
+    // ---------------------------------------------------------------- 7a. tumor+normal: somatic haplotags (LongPhase-S)
+    if (do_lps) {
+        ch_somatic = CLAIRS.out.vcf.map { s, v, t -> [v, t] }.mix(CLAIRS.out.indel).flatten().collect()
+        LONGPHASE_S(ch_ht_vcf, ch_normal_id, ch_bam_in, ch_somatic, ch_ref)
+        ch_lps_files = LONGPHASE_S.out.counts.mix(LONGPHASE_S.out.purity)
+    } else {
+        ch_lps_files = Channel.empty()
+    }
+
     // ---------------------------------------------------------------- 7b. optional assembly-based haplotagging
     if (params.hap1 && params.assembly_haplotag) {
         ASM_INDEX(Channel.value([file(params.hap1, checkIfExists: true), file(params.hap2, checkIfExists: true)]))
@@ -255,24 +342,30 @@ workflow {
     }
 
     // ---------------------------------------------------------------- 9. report
+    def filters = mode == 'tumor_only' ?
+        [min_qual: 0, min_dp: params.min_dp, min_vaf: params.tumor_min_vaf, max_vaf: params.tumor_max_vaf, labels: labels] :
+        [min_qual: params.min_qual, min_dp: params.min_dp, min_vaf: params.min_vaf, max_vaf: params.max_vaf]
     def run_info = groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson([
-        sample: params.sample, bam: params.bam, ref: params.ref,
-        variant_calls: params.vcf ?: "Clair3 ${params.clair3_model}".toString(),
+        sample: params.sample, bam: params.bam, ref: params.ref, mode: mode,
+        normal_bam: params.normal_bam, normal_sample: params.normal_bam ? normal_id : null,
+        variant_calls: caller.toString(),
         platform: params.platform, drop_duplicates: params.drop_duplicates, chroms: chroms, combos: combos, hybrid_merge: params.hybrid_merge,
         haplotag_combo: params.haplotag ? ht_combo : null, haplotag_tool: params.haplotag_tool,
         haplotag_bin_mb: params.haplotag_bin_mb, asm_min_hapq: params.asm_min_hapq,
+        somatic_haplotag: do_lps ? 'LongPhase-S' : null,
         truth: params.hap1 ? "dipcall: ${params.hap1} + ${params.hap2}".toString() : params.truth_vcf,
-        filters: [min_qual: params.min_qual, min_dp: params.min_dp, min_vaf: params.min_vaf, max_vaf: params.max_vaf],
+        filters: filters,
         version: workflow.manifest.version, run_name: workflow.runName, started: workflow.start.toString()
     ]))
 
-    ch_report_files = FILTER_HET_SNPS.out.funnel
-        .mix(FILTER_HET_SNPS.out.calls, FILTER_HET_SNPS.out.kept)
+    ch_report_files = ch_het_out.funnel
+        .mix(ch_het_out.calls, ch_het_out.kept)
         .mix(CONCAT_PHASED.out.stats.flatMap { id, s, b -> [s, b] })
         .mix(COMPARE_READS_FINAL.out.tsv.flatMap { id, t, b -> [t, b] })
-        .mix(ch_orientation, ch_junctions, ch_ht_counts, ch_cell_qc, ch_dup_tsv, ch_truth_files, ch_asm_files)
+        .mix(ch_orientation, ch_junctions, ch_ht_counts, ch_cell_qc, ch_dup_tsv, ch_truth_files, ch_asm_files,
+             ch_lpto_files, ch_lps_files)
         .collect()
 
-    REPORT(ch_report_files, fai, run_info)
+    REPORT(ch_report_files, fai, run_info, filters)
 }
 

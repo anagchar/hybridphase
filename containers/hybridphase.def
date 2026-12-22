@@ -7,7 +7,7 @@ From: condaforge/miniforge3:latest
 
 %labels
     Author hybridphase pipeline
-    Version 1.2.0 (WhatsHap + LongPhase + SHAPEIT4 + Beagle; 1kGP high-coverage 3,202-sample phased panel & maps baked in)
+    Version 1.3.0 (WhatsHap + LongPhase + LongPhase-TO + LongPhase-S + SHAPEIT4 + Beagle; 1kGP high-coverage 3,202-sample phased panel & maps baked in)
 
 %environment
     export PATH=/opt/conda/envs/hybridphase/bin:$PATH
@@ -29,7 +29,8 @@ From: condaforge/miniforge3:latest
 
     # 1. System utilities (procps: needed by Nextflow for task metrics)
     apt-get update && apt-get install -y --no-install-recommends \
-        build-essential procps git wget curl ca-certificates tabix \
+        build-essential procps git wget curl ca-certificates tabix xz-utils \
+        autoconf automake zlib1g-dev libbz2-dev liblzma-dev \
         && apt-get clean && rm -rf /var/lib/apt/lists/*
 
     # 2. Main env: phasing tools, single-cell counting, R and python plotting for the report
@@ -80,6 +81,34 @@ From: condaforge/miniforge3:latest
     chmod 755 /usr/local/bin/hiphap
     rm -rf ${HHT}*
     /usr/local/bin/hiphap --help > /dev/null
+
+    # LongPhase-TO (tumor-only phasing, LOH, purity / ploidy): static Linux binary from the GitHub release.
+    # It reads its PURPLE resources from resources/ next to the binary, so it stays in its own folder.
+    LPTO=v1.2.0
+    cd /tmp
+    wget -q https://github.com/CCU-Bioinformatics-Lab/longphase-to/releases/download/${LPTO}/longphase-to_linux-x64.tar.xz
+    tar --no-same-owner -xJf longphase-to_linux-x64.tar.xz
+    rm -rf /opt/longphase-to && mv longphase-to_linux-x64 /opt/longphase-to
+    chmod -R a+rX /opt/longphase-to
+    printf '#!/bin/sh\nexec /opt/longphase-to/longphase-to_linux-x64 "$@"\n' > /usr/local/bin/longphase-to
+    chmod 755 /usr/local/bin/longphase-to
+    rm -f longphase-to_linux-x64.tar.xz
+    /usr/local/bin/longphase-to > /tmp/lpto_usage.txt 2>&1 || true
+    grep -q "Version" /tmp/lpto_usage.txt     # no arguments: usage with the version, exit 0
+
+    # LongPhase-S (tumor + normal somatic haplotagging, purity): no release binary, built from a pinned commit
+    LPS=8a3539e0c7ffeb12d0570507e5d9577507082a74
+    git clone -q https://github.com/CCU-Bioinformatics-Lab/longphase-s.git /tmp/longphase-s
+    cd /tmp/longphase-s
+    git checkout -q ${LPS}
+    autoreconf -i
+    ./configure
+    make -j 4
+    mv longphase-s /usr/local/bin/longphase-s
+    chmod 755 /usr/local/bin/longphase-s
+    cd /tmp && rm -rf /tmp/longphase-s
+    /usr/local/bin/longphase-s > /tmp/lps_usage.txt 2>&1 || true
+    grep -q "Version" /tmp/lps_usage.txt
     cd /
     export PATH=/opt/conda/envs/hybridphase/bin:$PATH
 
@@ -119,6 +148,7 @@ From: condaforge/miniforge3:latest
 
 %help
     Environment for hybridphase: bcftools / samtools / htslib 1.21, minimap2, HipHap 0.2.0, WhatsHap 2.3, LongPhase,
+    LongPhase-TO 1.2.0 (/opt/longphase-to), LongPhase-S (commit 8a3539e),
     SHAPEIT4 4.2.2, Beagle 5, cellsnp-lite 1.2.3, R 4.3.2 (Matrix, data.table), python 3.10
     (pysam, pandas, matplotlib).
 

@@ -1,0 +1,25 @@
+# Tumor + normal: germline SNPs from the normal (COLO829BL), phased with its reads (LongPhase-S); the tumor (COLO829) is haplotagged.
+# nextflow run main.nf -profile vsc_mindwell -params-file examples/colo829_tumor_normal.params.yaml
+# Tumor-only instead: drop normal_bam and set sample_type: tumor (ClairS-TO + LongPhase-TO, read_phaser: longphase_to).
+sample: COLO829
+bam: /path/to/COLO829.bam
+normal_bam: /gpfs1/project/prj_00009/home/harryanagno/data/COLO829BL/results/COLO829BL/dna/bam/dedup/COLO829BL.bam
+normal_sample: COLO829BL
+ref: /gpfs1/project/prj_00009/home/harryanagno/data/reference_genome/Homo_sapiens_assembly38_masked_noALT.fasta
+outdir: /gpfs1/project/prj_00009/home/harryanagno/ATLAS/COLO/nf_phasing
+
+platform: ont
+clair3_model_dir: /gpfs1/project/prj_00009/home/harryanagno/software/clair3_models
+clair3_model: r1041_e82_400bps_sup_v520
+clair3_container: /gpfs1/project/prj_00009/home/harryanagno/software/hkubal-clair3_v2.0.0.sif
+phasing_container: /gpfs1/project/prj_00009/home/harryanagno/software/singularity/hybridphase.sif
+
+# somatic calls with ClairS (pull once: apptainer pull hkubal-clairs.sif docker://hkubal/clairs:latest)
+somatic_calling: true
+clairs_platform: ont_r10_dorado_sup_5khz_ssrs
+somatic_haplotag: true        # LongPhase-S somatic haplotags of the tumor BAM
+clairs_container: /path/to/hkubal-clairs.sif
+
+read_phaser: longphase_s
+pop_phaser: shapeit4
+haplotag_combo: longphase_s_shapeit4

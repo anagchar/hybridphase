@@ -26,11 +26,13 @@ BEAGLE = "#7b3fa0"
 QC = "#d6337a"
 CELLS = "#0f8b7d"
 ASM = "#c0262d"
+TUMOR = "#6d4c41"         # tumor-only lane: ClairS-TO, LongPhase-TO
+PAIRED = "#7c8c1d"        # tumor + normal lane: ClairS, LongPhase-S
 TOP = -185                # extra room above row 1 for the assembly line
 INK = "#0b0b0b"
 INPUT = "#777777"
 
-W, H = 1850, 1080
+W, H = 1850, 1330
 LW = 13                  # track width (pt)
 
 
@@ -111,9 +113,12 @@ def main():
     ax.axis("off")
 
     Y1, Y2 = 380, 820        # main rows
-    UP, DN = 280, 480        # the two method tracks around row 1
+    YT, YP = 230, 530        # mode lanes beside the normal / shared lane (tumor-only above, tumor + normal below)
+    UP, DN = 305, 455        # WhatsHap / LongPhase fork of the normal lane
+    PU, PD = 280, 480        # SHAPEIT4 / Beagle fork
     XR = 1500                # right-hand turn
-    QY = 650                 # QC line
+    QY = 685                 # QC line
+    XC, XF, XRP = 360, 560, 800   # variant calling, het filter, read phasing
 
     # ---------------- tracks
     # Coloured tracks leave and rejoin the shared line horizontally (60 px stubs) and the shared
@@ -121,24 +126,30 @@ def main():
     def fork(x0, x1, color, y):
         track(ax, [(x0, Y1), (x0 + 60, Y1), (x0 + 125, y), (x1 - 125, y), (x1 - 60, Y1), (x1, Y1)], color)
 
-    fork(570, 950, WHATSHAP, UP)
-    fork(570, 950, LONGPHASE, DN)
-    fork(980, 1360, SHAPEIT4, UP)
-    fork(980, 1360, BEAGLE, DN)
+    # the mode is set by the input: --sample_type tumor (tumor only) or --normal_bam (tumor + normal)
+    for y, c in [(YT, TUMOR), (YP, PAIRED)]:
+        track(ax, [(240, Y1), (268, Y1), (325, y), (930, y), (990, Y1), (1020, Y1)], c)
+    fork(640, 960, WHATSHAP, UP)
+    fork(640, 960, LONGPHASE, DN)
+    fork(1050, 1370, SHAPEIT4, PU)
+    fork(1050, 1370, BEAGLE, PD)
     # shared line ends exactly where the bends start (stub end - 30 px corner radius); slightly wider to
     # cover the anti-aliased edges of the stubs underneath
-    track(ax, [(148, Y1), (600, Y1)], SHARED, z=4, lw=LW + 1.5)
-    track(ax, [(920, Y1), (1010, Y1)], SHARED, z=4, lw=LW + 1.5)
-    track(ax, [(1330, Y1), (XR, Y1), (XR, Y2), (470, Y2)], SHARED, z=4, lw=LW + 1.5)
+    track(ax, [(148, Y1), (670, Y1)], SHARED, z=4, lw=LW + 1.5)
+    track(ax, [(930, Y1), (1080, Y1)], SHARED, z=4, lw=LW + 1.5)
+    track(ax, [(1340, Y1), (XR, Y1), (XR, Y2), (470, Y2)], SHARED, z=4, lw=LW + 1.5)
     QB = Y2 - 30             # QC line beside row 2 into the report
     track(ax, [(XR, 560), (XR, 600), (XR - 60, QY), (775, QY), (775, QB), (700, QB)], QC, z=1)
-    track(ax, [(XR, 690), (1660, 690), (1660, 1000), (1580, 1000)], CELLS, z=1)
+    track(ax, [(XR, 690), (1660, 690), (1660, 1000), (1620, 1000)], CELLS, z=1)
+    # tumor + normal: the phased normal VCF + the tumor BAM -> somatic haplotags
+    YS = 1060
+    track(ax, [(1200, Y2), (1200, YS), (930, YS)], PAIRED, z=1)
     # optional: haplotagging by mapping the reads to the diploid assembly
     YA = -20
-    track(ax, [(278, Y1), (278, YA), (1700, YA)], ASM, z=1)   # leaves after the duplicate filter
+    track(ax, [(225, Y1), (225, YA), (1700, YA)], ASM, z=1)   # leaves after the duplicate filter
     track(ax, [(760, -72), (760, YA)], ASM, z=1)
     file_in(ax, 760, -72)
-    for x, name, tool in [(430, "Reads to FASTQ\n(tags kept)", "samtools fastq"),
+    for x, name, tool in [(450, "Reads to FASTQ\n(tags kept)", "samtools fastq"),
                           (760, "Map to hap1 and\nto hap2 separately", "minimap2 ×2"),
                           (1080, "Assign haplotype\n+ confidence (HapQ)", "HipHap"),
                           (1400, "Tag GRCh38 BAM", "HP + hq, HapQ ≥ 20")]:
@@ -149,30 +160,42 @@ def main():
     end_bar(ax, 1700, YA, False)
     file_icon(ax, 1752, YA, "BAM")
     label(ax, 1752, YA + 58, "assembly-\nhaplotagged BAM", va="top")
-    track(ax, [(345, Y1), (345, 245)], SHARED, z=1)                 # Clair3 VCF out
     track(ax, [(XR, 560), (1580, 560)], SHARED, z=1)                # phased VCF out
     track(ax, [(1330, Y2), (1330, 880)], SHARED, z=1)               # haplotagged BAM out
 
-    # ---------------- row 1
+    # ---------------- row 1: input, variant calling, het filter
     file_icon(ax, 82, Y1, "BAM")
     file_in(ax, 148, Y1)
-    label(ax, 82, Y1 + 58, "long-read BAM\n(CB tags)", va="top")
-    for x, name, tool in [(210, "Duplicate\nfilter", "samtools"), (345, "Variant\ncalling", "Clair3"),
-                          (495, "Germline het\nSNP filter", "bcftools")]:
-        stop(ax, x, Y1)
-        label(ax, x, Y1 + 32, name, tool, va="top")
-    end_bar(ax, 345, 245, True)
-    file_icon(ax, 345, 193, "VCF")
-    label(ax, 400, 190, "Clair3\nvariants", va="center", ha="left")
+    label(ax, 82, Y1 + 58, "normal and/or\ntumor BAM\n(CB tags)", va="top")
+    stop(ax, 200, Y1)
+    label(ax, 205, Y1 + 32, "Duplicate\nfilter", "samtools", va="top")
+    # one station per lane: a run takes exactly one lane, chosen by its inputs
+    for y, tool, c in [(YT, "ClairS-TO", TUMOR), (Y1, "Clair3", SHARED), (YP, "ClairS", PAIRED)]:
+        stop(ax, XC, y)
+        label(ax, XC, y - 30, "", tool, va="bottom", color=c)
+        stop(ax, XF, y)
+    label(ax, XC, YP + 32, "", "+ Clair3 (normal)", va="top", color=PAIRED)
+    label(ax, XC, YP + 62, "Variant calling", va="top")
+    label(ax, XF, YP + 32, "Germline het\nSNP filter", "bcftools", va="top")
+    ax.text(340, 140, "one mode per run,\nset by the inputs", ha="center", va="center", fontsize=12,
+            fontstyle="italic", fontweight="bold", color="#52514e")
 
-    ax.text(760, UP - 75, "Read-based phasing", ha="center", fontsize=14.5, fontweight="bold", color=INK)
-    ax.text(1170, UP - 75, "Population phasing", ha="center", fontsize=14.5, fontweight="bold", color=INK)
-    ax.text(1170, UP - 54, "1kGP panel + genetic maps", ha="center", fontsize=11.5, color="#52514e")
-    for x, y, tool, va, c in [(760, UP, "WhatsHap", "bottom", WHATSHAP), (760, DN, "LongPhase*", "top", LONGPHASE),
-                              (1170, UP, "SHAPEIT4 --use-PS", "bottom", SHAPEIT4),
-                              (1170, DN, "Beagle 5*", "top", BEAGLE)]:
-        stop(ax, x, y)
-        label(ax, x, y - 30 if va == "bottom" else y + 32, "", tool, va=va, color=c)
+    # ---------------- read phasing: one phaser per mode (normal: WhatsHap and/or LongPhase)
+    ax.text(XRP, 140, "Read-based phasing", ha="center", fontsize=14.5, fontweight="bold", color=INK)
+    stop(ax, XRP, YT)
+    label(ax, XRP, YT - 30, "", "LongPhase-TO\nLOH, purity, ploidy", va="bottom", color=TUMOR)
+    stop(ax, XRP, UP)
+    label(ax, XRP, UP - 30, "", "WhatsHap", va="bottom", color=WHATSHAP)
+    stop(ax, XRP, DN)
+    label(ax, XRP, DN + 32, "", "LongPhase*", va="top", color=LONGPHASE)
+    stop(ax, XRP, YP)
+    label(ax, XRP, YP + 32, "", "LongPhase-S\nphase, normal reads", va="top", color=PAIRED)
+
+    ax.text(1210, PU - 75, "Population phasing", ha="center", fontsize=14.5, fontweight="bold", color=INK)
+    ax.text(1210, PU - 54, "1kGP panel + genetic maps", ha="center", fontsize=11.5, color="#52514e")
+    for y, tool, va, c in [(PU, "SHAPEIT4 --use-PS", "bottom", SHAPEIT4), (PD, "Beagle 5*", "top", BEAGLE)]:
+        stop(ax, 1210, y)
+        label(ax, 1210, y - 30 if va == "bottom" else y + 32, "", tool, va=va, color=c)
 
     stop(ax, 1415, Y1)
     label(ax, 1415, Y1 - 30, "Hybrid merge", "block orientation\nor WhatsHap")
@@ -185,12 +208,12 @@ def main():
     for y, name, tool in [(790, "Allele counts\nper cell", "cellsnp-lite"), (900, "ASCAT.sc\ntables", "R")]:
         stop(ax, 1660, y, optional=True)
         label(ax, 1686, y, name, tool, va="center", ha="left", color=CELLS)
-    end_bar(ax, 1580, 1000, False)
-    file_icon(ax, 1528, 1000, "TSV")
-    label(ax, 1528, 938, "per-cell\nallele counts")
+    end_bar(ax, 1620, 1000, False)
+    file_icon(ax, 1568, 1000, "TSV")
+    label(ax, 1568, 938, "per-cell\nallele counts")
 
     # ---------------- QC line
-    for x, name, tool, opt in [(1385, "Junction test", "masked block joins", False),
+    for x, name, tool, opt in [(1390, "Junction test", "masked block joins", False),
                                (1150, "Phase stats &\nreads vs final", "WhatsHap stats / compare", False),
                                (910, "Assembly truth\n(optional)", "dipcall + WhatsHap", True)]:
         stop(ax, x, QY, optional=opt)
@@ -202,39 +225,48 @@ def main():
     label(ax, 1330, Y2 - 30, "Haplotag reads", "WhatsHap or LongPhase")
     end_bar(ax, 1330, 880, True)
     file_icon(ax, 1330, 932, "BAM")
-    label(ax, 1330, 990, "Haplotagged BAM", va="top")
+    label(ax, 1330, 990, "Haplotagged BAM\n(tumor if paired)", va="top")
     stop(ax, 1120, Y2)
     label(ax, 1120, Y2 - 30, "H1 / H2 read\ncounts", "samtools")
     interchange(ax, 700, QB, Y2)
     label(ax, 700, Y2 + 34, "Truth-free QC\nreport", "Python / matplotlib", va="top")
-    end_bar(ax, 470, Y2, False)
-    file_icon(ax, 418, Y2, "HTML")
-    label(ax, 418, Y2 + 58, "Phasing report\n+ figures, tables", va="top")
+    end_bar(ax, 495, Y2, False)
+    file_icon(ax, 443, Y2, "HTML")
+    label(ax, 443, Y2 + 58, "Phasing report\n+ figures, tables", va="top")
+
+    # ---------------- tumor + normal: somatic haplotags of the tumor BAM
+    stop(ax, 1060, YS)
+    label(ax, 1060, YS - 30, "Somatic haplotags\n+ purity", "LongPhase-S", va="bottom", color=PAIRED)
+    end_bar(ax, 930, YS, False)
+    file_icon(ax, 878, YS, "BAM")
+    label(ax, 878, YS + 58, "somatic-haplotagged\ntumor BAM (HP:Z)", va="top")
 
     # ---------------- legend + title
-    lx, ly = 70, 510
+    ax.text(70, 975, "hybridphase", fontsize=40, fontweight="bold", color=INK, va="center")
+    lx, ly = 70, 1045
     ax.text(lx, ly, "Legend", fontsize=20, fontweight="bold", color=INK, va="center")
-    items = [(SHARED, "Shared path", False), (WHATSHAP, "Read phasing: WhatsHap", False),
-             (LONGPHASE, "Read phasing: LongPhase", False), (SHAPEIT4, "Population phasing: SHAPEIT4", False),
-             (BEAGLE, "Population phasing: Beagle", False), (QC, "QC and benchmarking", False),
-             (CELLS, "Single cell (--barcodes)", False),
+    items = [(SHARED, "Normal (default) + shared path", False),
+             (TUMOR, "Tumor only (--sample_type tumor)", False),
+             (PAIRED, "Tumor + normal (--normal_bam)", False),
+             (WHATSHAP, "Read phasing: WhatsHap", False), (LONGPHASE, "Read phasing: LongPhase", False),
+             (SHAPEIT4, "Population phasing: SHAPEIT4", False), (BEAGLE, "Population phasing: Beagle", False),
+             (QC, "QC and benchmarking", False), (CELLS, "Single cell (--barcodes)", False),
              (ASM, "Assembly haplotagging (--hap1/--hap2)", False)]
     for i, (c, lab, _) in enumerate(items):
-        yy = ly + 34 + i * 25
+        yy = ly + 34 + i * 22
         ax.add_line(Line2D([lx, lx + 60], [yy, yy], color=c, lw=LW * 0.8, solid_capstyle="butt"))
         ax.text(lx + 74, yy, lab, va="center", fontsize=12, fontweight="bold", color=INK)
-    sy = ly + 34 + len(items) * 25 + 12
-    file_in(ax, lx + 14, sy)
-    ax.text(lx + 40, sy, "File input", va="center", fontsize=12, fontweight="bold", color=INK)
-    ax.plot([lx + 176, lx + 200], [sy, sy], color=INK, lw=6, solid_capstyle="butt")
-    ax.plot([lx + 200, lx + 200], [sy - 14, sy + 14], color=INK, lw=6, solid_capstyle="butt")
-    ax.text(lx + 216, sy, "File output", va="center", fontsize=12, fontweight="bold", color=INK)
-    stop(ax, lx + 14, sy + 38, optional=True)
-    ax.text(lx + 40, sy + 38, "Optional step", va="center", fontsize=12, fontweight="bold", color=INK)
-    stop(ax, lx + 192, sy + 38)
-    ax.text(lx + 216, sy + 38, "Step", va="center", fontsize=12, fontweight="bold", color=INK)
-    ax.text(lx, sy + 72, "* not the default (opt-in)", va="center", fontsize=12, fontweight="bold", color=INK)
-    ax.text(70, 985, "hybridphase", fontsize=40, fontweight="bold", color=INK, va="center")
+    sx, sy = 520, ly + 34
+    file_in(ax, sx + 14, sy)
+    ax.text(sx + 40, sy, "File input", va="center", fontsize=12, fontweight="bold", color=INK)
+    ax.plot([sx + 2, sx + 26], [sy + 38, sy + 38], color=INK, lw=6, solid_capstyle="butt")
+    ax.plot([sx + 26, sx + 26], [sy + 24, sy + 52], color=INK, lw=6, solid_capstyle="butt")
+    ax.text(sx + 40, sy + 38, "File output", va="center", fontsize=12, fontweight="bold", color=INK)
+    stop(ax, sx + 14, sy + 76)
+    ax.text(sx + 40, sy + 76, "Step", va="center", fontsize=12, fontweight="bold", color=INK)
+    stop(ax, sx + 14, sy + 114, optional=True)
+    ax.text(sx + 40, sy + 114, "Optional step", va="center", fontsize=12, fontweight="bold", color=INK)
+    ax.text(sx, sy + 152, "* not the default\n   of its mode", va="center", fontsize=12, fontweight="bold", color=INK)
 
     fig.savefig(OUT + ".svg", facecolor="white")
     fig.savefig(OUT + ".png", facecolor="white", dpi=150)
